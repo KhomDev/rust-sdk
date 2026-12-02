@@ -218,6 +218,7 @@ schemars = ["dep:schemars"]
 chrono = ["dep:chrono", "schemars?/chrono04"]
 
 [dev-dependencies]
+jsonschema = { version = "0.64", default-features = false }
 tokio = { version = "1", features = ["full", "test-util"] }
 schemars = "1.1.0"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
