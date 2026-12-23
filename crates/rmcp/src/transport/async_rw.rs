@@ -1510,6 +1510,32 @@ mod test {
     }
 
     #[cfg(feature = "server")]
+    #[rstest::rstest]
+    #[case::array_params(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":[]}"#)]
+    #[case::number_params(r#"{"jsonrpc":"2.0","method":"notifications/progress","params":5}"#)]
+    #[tokio::test]
+    async fn receive_does_not_reply_to_malformed_notification(#[case] notification: &str) {
+        use tokio::io::AsyncReadExt;
+
+        use crate::{RoleServer, transport::Transport};
+
+        let input = format!("{notification}\n{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}}\n");
+        let (writer, mut peer) = tokio::io::duplex(4096);
+        let mut transport = AsyncRwTransport::<RoleServer, _, _>::new(input.as_bytes(), writer);
+
+        let received = transport
+            .receive()
+            .await
+            .expect("transport should skip the notification and yield the next message");
+        assert_eq!(serde_json::to_value(&received).unwrap()["id"], 1);
+
+        drop(transport);
+        let mut reply = String::new();
+        peer.read_to_string(&mut reply).await.unwrap();
+        assert_eq!(reply, "");
+    }
+
+    #[cfg(feature = "server")]
     #[tokio::test]
     async fn protocol_error_reply_survives_cancellation_waiting_for_writer() {
         use tokio::io::AsyncReadExt;
