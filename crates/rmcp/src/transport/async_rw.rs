@@ -766,7 +766,7 @@ where
             // (borrowing `line_buf`), then clear the buffer, keeping up to
             // `MAX_RETAINED_BUFFER_CAPACITY` for the next read, before handling
             // the parse result.
-            let parsed = {
+            let (parsed, malformed_notification) = {
                 let line = without_carriage_return(
                     self.line_buf.strip_suffix(b"\n").unwrap_or(&self.line_buf),
                 );
@@ -774,7 +774,10 @@ where
                     self.line_buf.clear();
                     continue;
                 }
-                try_parse_with_compatibility::<RxJsonRpcMessage<Role>>(line, "receive")
+                let parsed =
+                    try_parse_with_compatibility::<RxJsonRpcMessage<Role>>(line, "receive");
+                let malformed_notification = parsed.is_err() && is_notification(line);
+                (parsed, malformed_notification)
             };
             self.line_buf.clear();
             self.line_buf.shrink_to(MAX_RETAINED_BUFFER_CAPACITY);
@@ -790,6 +793,10 @@ where
                             // matches the other official MCP SDKs, which ignore unparsable input.
                             // See https://github.com/modelcontextprotocol/rust-sdk/issues/938
                             tracing::debug!("Ignoring unparsable incoming message: {e}");
+                        }
+                        // JSON-RPC forbids replying to a notification, even to report an error.
+                        _ if malformed_notification => {
+                            tracing::debug!("Ignoring malformed notification: {e}");
                         }
                         serde_json::error::Category::Data | serde_json::error::Category::Io => {
                             // Well-formed JSON that doesn't match the expected message shape is a
@@ -909,6 +916,13 @@ fn is_standard_notification(method: &str) -> bool {
             | "notifications/subscriptions/acknowledged"
             | "notifications/tools/list_changed"
     )
+}
+
+/// Whether `line` is a JSON object with a string `method` and no `id`.
+fn is_notification(line: &[u8]) -> bool {
+    let line = line.strip_prefix(UTF8_BOM.as_slice()).unwrap_or(line);
+    serde_json::from_slice::<serde_json::Value>(line)
+        .is_ok_and(|message| message["method"].is_string() && message.get("id").is_none())
 }
 
 /// Determines if a notification should be ignored for compatibility.
@@ -1507,6 +1521,33 @@ mod test {
                 "error": {"code": -32600, "message": "Invalid request"},
             }),
         );
+    }
+
+    #[cfg(feature = "server")]
+    #[rstest::rstest]
+    #[case::array_params(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":[]}"#)]
+    #[case::number_params(r#"{"jsonrpc":"2.0","method":"notifications/progress","params":5}"#)]
+    #[tokio::test]
+    async fn receive_does_not_reply_to_malformed_notification(#[case] notification: &str) {
+        use tokio::io::AsyncReadExt;
+
+        use crate::{RoleServer, transport::Transport};
+
+        let input =
+            format!("{notification}\n{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}}\n");
+        let (writer, mut peer) = tokio::io::duplex(4096);
+        let mut transport = AsyncRwTransport::<RoleServer, _, _>::new(input.as_bytes(), writer);
+
+        let received = transport
+            .receive()
+            .await
+            .expect("transport should skip the notification and yield the next message");
+        assert_eq!(serde_json::to_value(&received).unwrap()["id"], 1);
+
+        drop(transport);
+        let mut reply = String::new();
+        peer.read_to_string(&mut reply).await.unwrap();
+        assert_eq!(reply, "");
     }
 
     #[cfg(feature = "server")]
