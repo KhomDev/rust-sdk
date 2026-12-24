@@ -952,12 +952,6 @@ fn try_parse_with_compatibility<T: serde::de::DeserializeOwned>(
                     if should_ignore_notification(&json_value, method) {
                         return Ok(None);
                     }
-                    // An error here would make the transport reply, which MCP forbids for
-                    // notifications.
-                    if json_value.get("id").is_none() && is_standard_notification(method) {
-                        tracing::debug!("Ignoring malformed notification '{method}': {e}");
-                        return Ok(None);
-                    }
                 }
 
                 tracing::debug!(
